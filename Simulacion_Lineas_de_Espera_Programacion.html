@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulador de líneas de espera (colas) · JavaScript</title>
+<!--
+  SIMULADOR DE LÍNEAS DE ESPERA- Reyes González Jazmín – Lenguaje: JavaScript (HTML + JS en un solo archivo)
+
+  MODELO (igual que en el Excel):
+    Tiempo entre llegadas (min) = -LN(1-R1)/λ * 60        (distribución exponencial)
+    Tiempo de servicio (min)    = -LN(1-R2)/μ * 60        (distribución exponencial)
+    Momento de llegada          = momento de llegada anterior + tiempo entre llegadas
+    Inicio del servicio         = MAX(momento de llegada, instante en que se libera el primer servidor)
+    Espera                      = inicio del servicio - momento de llegada
+    Fin del servicio            = inicio + tiempo de servicio
+-->
+<style>
+  /* Paleta vino: #140507 #3a0b12 #6b101c #b21c33 #f4c7cf */
+:root {
+  --bg:    #140507;   /* fondo general        */
+  --card:  #3a0b12;   /* paneles / tarjetas   */
+  --title: #6b101c;   /* header y botón activo*/
+  --head:  #b21c33;   /* encabezados de tabla */
+  --ok:    #f4c7cf;   /* KPIs (fondo claro)   */
+  --fg:    #f4c7cf;   /* texto general        */
+  --muted: #d9a8b2;   /* texto secundario     */
+  --line:  #6b101c;   /* bordes               */
+  --sub:   #b21c33;   /* subtítulo            */
+}
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Arial, Helvetica, sans-serif; background:var(--bg); color:var(--fg); font-size:14px; }
+  header { background:var(--title); color:#fff; text-align:center; padding:14px 10px; font-size:20px; font-weight:bold; }
+  .sub { background:var(--sub); text-align:center; padding:6px; font-weight:bold; }
+  main { max-width:1200px; margin:0 auto; padding:14px; }
+  .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  .tabs button, .btn { border:1px solid var(--line); background:var(--card); color:var(--fg); padding:8px 14px; border-radius:6px; cursor:pointer; font-size:14px; }
+  .tabs button.on, .btn.primary { background:var(--title); color:#fff; border-color:var(--title); font-weight:bold; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:14px; }
+  .params { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px,1fr)); gap:10px; }
+  label { display:flex; flex-direction:column; gap:4px; font-weight:bold; font-size:12px; }
+  input { padding:6px; border:1px solid var(--line); border-radius:4px; font-size:14px; background:var(--bg); color:var(--fg); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; align-items:center; }
+  h2 { margin:0 0 8px; font-size:15px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(230px,1fr)); gap:8px; }
+  .kpi { background:var(--ok); border-radius:6px; padding:8px 10px; color:#140507; }
+  .kpi small { display:block; color:#6b101c; font-size:11px; }
+  .kpi b { font-size:17px; color:#140507; }
+  table { border-collapse:collapse; width:100%; font-size:12px; }
+  th, td { border:1px solid var(--line); padding:3px 6px; text-align:center; white-space:nowrap; }
+  th { background:var(--head); position:sticky; top:0; }
+  .scroll { max-height:420px; overflow:auto; border:1px solid var(--line); }
+  .muted { color:var(--muted); font-size:12px; }
+  .cmp td:first-child, .cmp th:first-child { text-align:left; }
+</style>
+</head>
+<body>
+<header>SIMULADOR DE UN SISTEMA DE LÍNEAS DE ESPERA</header>
+<div class="sub">Reyes González Jazmín· 1, 2 o 3 servidores (o los necesarios)</div>
+
+<main>
+  <div class="tabs" id="tabs"></div>
+
+  <div class="panel">
+    <h2 id="ejTitulo">Parámetros</h2>
+    <div class="params">
+      <label>Llegadas λ <input id="lam" type="number" step="any" min="0.01"></label>
+      <label>Capacidad de servicio μ <input id="mu" type="number" step="any" min="0.01"></label>
+      <label>Número de servidores c<input id="c" type="number" step="1" min="1" max="10"></label>
+      <label>Clientes a simular<input id="n" type="number" step="1" min="1" max="100000"></label>
+      <label>Semilla <input id="seed" type="number" step="1" placeholder="p. ej. 2026"></label>
+      <label>Repeticiones para el promedio<input id="reps" type="number" step="1" min="1" max="20000" value="1000"></label>
+    </div>
+    <div class="row">
+      <button class="btn primary" id="btnRun">▶ Simular una corrida</button>
+      <button class="btn" id="btnRep">⟳ Repetir muchas corridas y promediar</button>
+      <button class="btn" id="btnAll">Comparar los 3 ejercicios</button>
+      <button class="btn" id="btnCsv">⬇ Descargar tabla (CSV)</button>
+    </div>
+    <p class="muted" id="msg"></p>
+        <h2 style="margin-top:18px;">Histograma de tiempos de espera (Wq por cliente)</h2>
+    <div style="position:relative; height:280px;">
+      <canvas id="histogramaEspera" style="width:100%; height:100%; display:block;"></canvas>
+    </div>
+    <p class="muted" style="margin-top:8px;">
+      Cada barra agrupa a los clientes cuyo tiempo de espera cae en ese intervalo.
+      La <b>línea vertical rosada</b> marca el Wq promedio de esta corrida.
+    </p>
+  </div>
+
+  <div class="panel" id="resPanel">
+    <h2>Resultados de la corrida</h2>
+    <div class="grid" id="kpis"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Gráfica de llegadas y evolución del sistema</h2>
+    <div style="position:relative; height:320px;">
+      <canvas id="graficaLlegadas" style="width:100%; height:100%; display:block;"></canvas>
+    </div>
+    <p class="muted" style="margin-top:8px;">
+      <span style="display:inline-block;width:12px;height:12px;background:#f4c7cf;border-radius:2px;vertical-align:middle;margin-right:4px;"></span> Llegadas acumuladas &nbsp;·&nbsp;
+      <span style="display:inline-block;width:12px;height:12px;background:#b21c33;border-radius:2px;vertical-align:middle;margin-right:4px;"></span> Servicios completados &nbsp;·&nbsp;
+      <span style="display:inline-block;width:12px;height:12px;background:#6b101c;border-radius:2px;vertical-align:middle;margin-right:4px;"></span> Clientes en el sistema
+    </p>
+  </div>
+
+  <div class="panel">
+    <h2>Simulado vs. teoría M/M/c</h2>
+    <div class="scroll" style="max-height:none"><table class="cmp" id="cmp"></table></div>
+    <p class="muted">Funciona mejor con más repeticiones</p>
+  </div>
+
+  <div class="panel">
+    <h2>Tabla de la simulación</h2>
+    <div class="scroll"><table id="tabla"></table></div>
+  </div>
+</main>
+
+<script>
+/* ===================== NÚCLEO DE LA SIMULACIÓN ===================== */
+/*CORE*/
+function crearAleatorio(semilla) {
+  // Mulberry32 (reproducible) si hay semilla; si no, Math.random
+  if (semilla === null || semilla === undefined || semilla === "" || isNaN(semilla)) return Math.random;
+  let a = (Number(semilla) >>> 0);
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;   // en [0,1)
+  };
+}
+
+function simular(lam, mu, c, n, rand) {
+  const libre = new Array(c).fill(0);   // instante en que se libera cada servidor
+  const ocio  = new Array(c).fill(0);   // tiempo de ocio acumulado por servidor
+  const filas = [];
+  let llegada = 0;
+  for (let i = 1; i <= n; i++) {
+    const r1 = rand();
+    const entreLlegadas = -Math.log(1 - r1) / lam * 60;          // minutos
+    llegada += entreLlegadas;
+    const r2 = rand();
+    const servicio = -Math.log(1 - r2) / mu * 60;                // minutos
+    const minLibre = Math.min(...libre);
+    const s = libre.indexOf(minLibre);                           // servidor que se libera primero
+    const inicio = Math.max(llegada, minLibre);
+    const espera = inicio - llegada;
+    const fin = inicio + servicio;
+    ocio[s] += inicio - minLibre;
+    libre[s] = fin;
+    filas.push({ cliente: i, r1, entreLlegadas, llegada, r2, servicio, servidor: s + 1,
+                 inicio, espera, fin, sistema: fin - llegada, libre: libre.slice() });
+  }
+  return { filas, ocio };
+}
+
+function resumen(sim, c) {
+  const f = sim.filas, n = f.length;
+  let sumEspera = 0, sumSistema = 0, tTotal = 0, maxEspera = 0, esperaron = 0;
+  for (const x of f) {                       // ciclo simple (sirve también para simulaciones muy grandes)
+    sumEspera += x.espera; sumSistema += x.sistema;
+    if (x.fin > tTotal) tTotal = x.fin;
+    if (x.espera > maxEspera) maxEspera = x.espera;
+    if (x.espera > 1e-6) esperaron++;
+  }
+  return {
+    n, sumEspera, Wq: sumEspera / n, maxEspera,
+    esperaron, pEspera: esperaron / n, W: sumSistema / n, tTotal,
+    Lq: sumEspera / tTotal, L: sumSistema / tTotal,
+    ocio: sim.ocio.slice(), util: sim.ocio.map(o => 1 - o / tTotal)
+  };
+}
+
+function teoria(lam, mu, c) {
+  const a = lam / mu, rho = a / c;
+  if (rho >= 1) return { rho, estable: false };
+  let suma = 0, fact = 1;
+  for (let k = 0; k < c; k++) { if (k > 0) fact *= k; suma += Math.pow(a, k) / fact; }
+  const factC = fact * c;                                         // c!
+  const top = Math.pow(a, c) / factC / (1 - rho);
+  const pEspera = top / (suma + top);                             // Erlang C
+  const Wq = pEspera / (c * mu - lam) * 60;                       // minutos
+  return { rho, estable: true, pEspera, Wq, W: Wq + 60 / mu, Lq: pEspera * rho / (1 - rho), L: pEspera * rho / (1 - rho) + a };
+}
+/*ENDCORE*/
+
+/* ===================== EJERCICIOS (editables) ===================== */
+const EJERCICIOS = [
+  { nombre: "Ejercicio 1 · 1 servidor (Distribuidora Cabrera)", lam: 25, mu: 15, c: 1, n: 200 },
+  { nombre: "Ejercicio 2 · 2 servidores (camiones)",            lam: 10, mu: 6,  c: 2, n: 200 },
+  { nombre: "Ejercicio 3 · 3 servidores (camiones)",            lam: 10, mu: 6,  c: 3, n: 200 }
+];
+
+/* ===================== INTERFAZ ===================== */
+const $ = id => document.getElementById(id);
+const fmt = (x, d = 2) => (typeof x === "number" && isFinite(x)) ? x.toLocaleString("es-MX", { minimumFractionDigits: d, maximumFractionDigits: d }) : String(x);
+let actual = 0, ultima = null;
+
+function leer() {
+  const lam = parseFloat($("lam").value), mu = parseFloat($("mu").value);
+  const c = parseInt($("c").value, 10), n = parseInt($("n").value, 10);
+  if (!(lam > 0) || !(mu > 0) || !(c >= 1) || !(n >= 1)) { $("msg").textContent = "⚠ Revisa los parámetros: deben ser números positivos."; return null; }
+  $("msg").textContent = "";
+  return { lam, mu, c, n, seed: $("seed").value };
+}
+
+function mostrarKPIs(r, t, p) {
+  const k = (lab, val) => `<div class="kpi"><small>${lab}</small><b>${val}</b></div>`;
+  let h = k("Clientes simulados", r.n) +
+    k("Tiempo total de espera", fmt(r.sumEspera) + " min (" + fmt(r.sumEspera / 60) + " h)") +
+    k("Espera promedio por cliente Wq", fmt(r.Wq) + " min") +
+    k("Espera máxima", fmt(r.maxEspera) + " min") +
+    k("Clientes que esperaron", r.esperaron + " (" + fmt(r.pEspera * 100, 1) + " %)") +
+    k("Tiempo promedio en el sistema W", fmt(r.W) + " min") +
+    k("Tiempo total simulado", fmt(r.tTotal) + " min") +
+    k("Clientes promedio en cola Lq", fmt(r.Lq)) +
+    k("Clientes promedio en el sistema L", fmt(r.L));
+  r.ocio.forEach((o, i) => { h += k("Servidor " + (i + 1) + ": ocio / utilización", fmt(o) + " min / " + fmt(r.util[i] * 100, 1) + " %"); });
+  $("kpis").innerHTML = h;
+}
+
+function mostrarComparacion(r, t, promedio) {
+  const th = t.estable ? t : null;
+  const fila = (lab, sim, teo, prom) =>
+    `<tr><td>${lab}</td><td>${sim}</td>${promedio ? `<td>${prom}</td>` : ""}<td>${teo}</td></tr>`;
+  const T = (v, d = 2, suf = "") => th ? fmt(v, d) + suf : "inestable (ρ ≥ 1)";
+  let h = `<tr><th>Medida</th><th>Esta corrida</th>${promedio ? `<th>Promedio de ${promedio.reps} corridas</th>` : ""}<th>Teoría M/M/c</th></tr>`;
+  h += fila("Probabilidad de esperar", fmt(r.pEspera * 100, 1) + " %", th ? fmt(th.pEspera * 100, 1) + " %" : "inestable (ρ ≥ 1)", promedio ? fmt(promedio.pEspera * 100, 1) + " %" : "");
+  h += fila("Espera promedio Wq (min)", fmt(r.Wq), T(th && th.Wq), promedio ? fmt(promedio.Wq) : "");
+  h += fila("Tiempo en el sistema W (min)", fmt(r.W), T(th && th.W), promedio ? fmt(promedio.W) : "");
+  h += fila("Clientes en cola Lq", fmt(r.Lq), T(th && th.Lq), promedio ? fmt(promedio.Lq) : "");
+  h += fila("Factor de utilización ρ", "—", fmt(t.rho, 3), promedio ? "" : "");
+  $("cmp").innerHTML = h;
+}
+
+function mostrarTabla(sim, c) {
+  let h = "<tr><th>Cliente</th><th>Aleatorio 1</th><th>Entre llegadas (min)</th><th>Llegada (min)</th><th>Aleatorio 2</th><th>Servicio (min)</th><th>Servidor</th><th>Inicio servicio</th><th>Espera (min)</th><th>Fin servicio</th><th>En el sistema (min)</th>";
+  for (let k = 1; k <= c; k++) h += `<th>Servidor ${k} libre en</th>`;
+  h += "</tr>";
+  for (const x of sim.filas) {
+    h += `<tr><td>${x.cliente}</td><td>${x.r1.toFixed(4)}</td><td>${x.entreLlegadas.toFixed(2)}</td><td>${x.llegada.toFixed(2)}</td><td>${x.r2.toFixed(4)}</td><td>${x.servicio.toFixed(2)}</td><td>${x.servidor}</td><td>${x.inicio.toFixed(2)}</td><td>${x.espera.toFixed(2)}</td><td>${x.fin.toFixed(2)}</td><td>${x.sistema.toFixed(2)}</td>`;
+    x.libre.forEach(v => h += `<td>${v.toFixed(2)}</td>`);
+    h += "</tr>";
+  }
+  $("tabla").innerHTML = h;
+}
+
+function correr(conPromedio) {
+  const p = leer(); if (!p) return;
+  const rand = crearAleatorio(p.seed === "" ? null : parseInt(p.seed, 10));
+  const sim = simular(p.lam, p.mu, p.c, p.n, rand);
+  const r = resumen(sim, p.c), t = teoria(p.lam, p.mu, p.c);
+  ultima = { sim, p };
+  mostrarKPIs(r, t, p);
+  let prom = null;
+  if (conPromedio) {
+    const reps = Math.max(1, parseInt($("reps").value, 10) || 1);
+    const acc = { pEspera: 0, Wq: 0, W: 0, Lq: 0 };
+    for (let i = 0; i < reps; i++) {
+      const rr = resumen(simular(p.lam, p.mu, p.c, p.n, rand), p.c);
+      acc.pEspera += rr.pEspera; acc.Wq += rr.Wq; acc.W += rr.W; acc.Lq += rr.Lq;
+    }
+    prom = { reps, pEspera: acc.pEspera / reps, Wq: acc.Wq / reps, W: acc.W / reps, Lq: acc.Lq / reps };
+    $("msg").textContent = `Listo: se promediaron ${reps} corridas de ${p.n} clientes.`;
+  }
+  mostrarComparacion(r, t, prom);
+  mostrarTabla(sim, p.c);
+  dibujarGrafica(sim);
+  dibujarHistograma(sim);
+}
+
+function compararTodos() {
+  const rand = crearAleatorio($("seed").value === "" ? null : parseInt($("seed").value, 10));
+  const reps = Math.max(1, parseInt($("reps").value, 10) || 1);
+  let h = `<tr><th>Ejercicio</th><th>λ</th><th>μ</th><th>c</th><th>ρ</th><th>Wq simulado (prom. ${reps} corridas)</th><th>Wq teórico</th><th>P(esperar) simulada</th><th>P(esperar) teórica</th></tr>`;
+  for (const e of EJERCICIOS) {
+    let wq = 0, pe = 0;
+    for (let i = 0; i < reps; i++) { const r = resumen(simular(e.lam, e.mu, e.c, e.n, rand), e.c); wq += r.Wq; pe += r.pEspera; }
+    const t = teoria(e.lam, e.mu, e.c);
+    h += `<tr><td>${e.nombre}</td><td>${e.lam}</td><td>${e.mu}</td><td>${e.c}</td><td>${fmt(t.rho, 3)}</td><td>${fmt(wq / reps)} min</td><td>${t.estable ? fmt(t.Wq) + " min" : "inestable"}</td><td>${fmt(pe / reps * 100, 1)} %</td><td>${t.estable ? fmt(t.pEspera * 100, 1) + " %" : "inestable"}</td></tr>`;
+  }
+  $("cmp").innerHTML = h;
+  $("msg").textContent = "Comparación de los 3 ejercicios con los parámetros de la lista EJERCICIOS (promedio de " + reps + " corridas cada uno).";
+}
+
+function descargarCSV() {
+  if (!ultima) { $("msg").textContent = "Primero corre una simulación."; return; }
+  const c = ultima.p.c;
+  let csv = "Cliente;Aleatorio1;EntreLlegadas;Llegada;Aleatorio2;Servicio;Servidor;Inicio;Espera;Fin;EnSistema";
+  for (let k = 1; k <= c; k++) csv += ";Servidor" + k + "LibreEn";
+  csv += "\n";
+  for (const x of ultima.sim.filas)
+    csv += [x.cliente, x.r1, x.entreLlegadas, x.llegada, x.r2, x.servicio, x.servidor, x.inicio, x.espera, x.fin, x.sistema, ...x.libre].join(";") + "\n";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = "simulacion_cola.csv"; a.click();
+}
+
+function elegir(i) {
+  actual = i; const e = EJERCICIOS[i];
+  $("lam").value = e.lam; $("mu").value = e.mu; $("c").value = e.c; $("n").value = e.n;
+  $("ejTitulo").textContent = e.nombre;
+  [...$("tabs").children].forEach((b, j) => b.classList.toggle("on", j === i));
+  correr(false);
+}
+
+EJERCICIOS.forEach((e, i) => {
+  const b = document.createElement("button"); b.textContent = e.nombre.split(" · ")[0] + " (" + e.c + (e.c === 1 ? " servidor)" : " servidores)");
+  b.onclick = () => elegir(i); $("tabs").appendChild(b);
+});
+$("btnRun").onclick = () => correr(false);
+$("btnRep").onclick = () => correr(true);
+$("btnAll").onclick = compararTodos;
+$("btnCsv").onclick = descargarCSV;
+/* ===================== GRÁFICA DE LLEGADAS ===================== */
+function dibujarGrafica(sim) {
+  const cv = $("graficaLlegadas");
+  if (!cv) return;
+
+  // Ajustar el canvas al tamaño real del contenedor (para que no se vea borroso)
+  const dpr = window.devicePixelRatio || 1;
+  const rect = cv.getBoundingClientRect();
+  cv.width  = rect.width  * dpr;
+  cv.height = rect.height * dpr;
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const W = rect.width, H = rect.height;
+  const pad = { top: 20, right: 20, bottom: 34, left: 48 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top  - pad.bottom;
+
+  // Colores de la paleta
+  const C_LLEGADAS = "#f4c7cf";
+  const C_SERVICIOS = "#b21c33";
+  const C_SISTEMA  = "#6b101c";
+  const C_EJE      = "#d9a8b2";
+  const C_TXT      = "#f4c7cf";
+
+  // Construir series a partir de sim.filas
+  const filas = sim.filas;
+  const tMax = Math.max(
+    ...filas.map(f => f.fin),
+    ...filas.map(f => f.llegada),
+    1
+  );
+
+  // Llegadas acumuladas: escalón en cada llegada
+  const llegadas = filas.map((f, i) => ({ t: f.llegada, y: i + 1 }));
+  // Servicios completados: escalón en cada fin de servicio
+  const servicios = filas
+    .map(f => ({ t: f.fin }))
+    .sort((a, b) => a.t - b.t)
+    .map((x, i) => ({ t: x.t, y: i + 1 }));
+
+  // Clientes en el sistema en cada evento (llegada +1, fin −1)
+  const eventos = [];
+  for (const f of filas) {
+    eventos.push({ t: f.llegada, d: +1 });
+    eventos.push({ t: f.fin,     d: -1 });
+  }
+  eventos.sort((a, b) => a.t - b.t || a.d - b.d);
+  const sistema = [];
+  let enSistema = 0;
+  for (const e of eventos) { enSistema += e.d; sistema.push({ t: e.t, y: enSistema }); }
+
+  const yMax = Math.max(filas.length, 1);
+  const xScale = t => pad.left + (t / tMax) * plotW;
+  const yScale = v => pad.top + plotH - (v / yMax) * plotH;
+
+  // Fondo del área de dibujo
+  ctx.fillStyle = "#140507";
+  ctx.fillRect(pad.left, pad.top, plotW, plotH);
+
+  // Rejilla horizontal + etiquetas eje Y
+  ctx.strokeStyle = "#3a0b12";
+  ctx.lineWidth = 1;
+  ctx.font = "11px Arial";
+  ctx.fillStyle = C_TXT;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  const yTicks = 5;
+  for (let i = 0; i <= yTicks; i++) {
+    const v = (yMax / yTicks) * i;
+    const y = yScale(v);
+    ctx.beginPath();
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(pad.left + plotW, y);
+    ctx.stroke();
+    ctx.fillText(Math.round(v), pad.left - 8, y);
+  }
+
+  // Rejilla vertical + etiquetas eje X
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  const xTicks = 6;
+  for (let i = 0; i <= xTicks; i++) {
+    const t = (tMax / xTicks) * i;
+    const x = xScale(t);
+    ctx.beginPath();
+    ctx.moveTo(x, pad.top);
+    ctx.lineTo(x, pad.top + plotH);
+    ctx.stroke();
+    ctx.fillText(t.toFixed(0) + " min", x, pad.top + plotH + 8);
+  }
+
+  // Área de "clientes en el sistema"
+  ctx.beginPath();
+  ctx.moveTo(xScale(0), yScale(0));
+  for (const p of sistema) ctx.lineTo(xScale(p.t), yScale(p.y));
+  ctx.lineTo(xScale(tMax), yScale(0));
+  ctx.closePath();
+  ctx.fillStyle = C_SISTEMA + "88";  // semitransparente
+  ctx.fill();
+
+  // Línea "clientes en el sistema"
+  ctx.beginPath();
+  ctx.moveTo(xScale(0), yScale(0));
+  for (const p of sistema) ctx.lineTo(xScale(p.t), yScale(p.y));
+  ctx.strokeStyle = C_SISTEMA;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Función auxiliar para dibujar una escalera
+  function escalera(serie, color, grosor) {
+    ctx.beginPath();
+    ctx.moveTo(xScale(0), yScale(0));
+    let prevY = 0;
+    for (const p of serie) {
+      ctx.lineTo(xScale(p.t), yScale(prevY));
+      ctx.lineTo(xScale(p.t), yScale(p.y));
+      prevY = p.y;
+    }
+    ctx.lineTo(xScale(tMax), yScale(prevY));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = grosor;
+    ctx.stroke();
+  }
+
+  escalera(llegadas,  C_LLEGADAS, 2);
+  escalera(servicios, C_SERVICIOS, 2);
+
+  // Marco del área
+  ctx.strokeStyle = C_EJE;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(pad.left, pad.top, plotW, plotH);
+
+  // Título del eje Y (texto rotado)
+  ctx.save();
+  ctx.translate(14, pad.top + plotH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillStyle = C_TXT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "11px Arial";
+  ctx.fillText("Clientes acumulados", 0, 0);
+  ctx.restore();
+}
+/* ===================== HISTOGRAMA DE ESPERAS ===================== */
+function dibujarHistograma(sim) {
+  const cv = $("histogramaEspera");
+  if (!cv) return;
+
+  // Nitidez en pantallas de alta densidad
+  const dpr = window.devicePixelRatio || 1;
+  const rect = cv.getBoundingClientRect();
+  cv.width  = rect.width  * dpr;
+  cv.height = rect.height * dpr;
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const W = rect.width, H = rect.height;
+  const pad = { top: 20, right: 20, bottom: 42, left: 52 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top  - pad.bottom;
+
+  // Paleta
+  const C_BARRA   = "#b21c33";
+  const C_BARRA_H = "#f4c7cf";  // barra que contiene la media
+  const C_EJE     = "#d9a8b2";
+  const C_TXT     = "#f4c7cf";
+  const C_MEDIA   = "#f4c7cf";
+  const C_FONDO   = "#140507";
+  const C_REJILLA = "#3a0b12";
+
+  // Datos
+  const esperas = sim.filas.map(f => f.espera);
+  const n = esperas.length;
+  if (n === 0) return;
+
+  const maxE = Math.max(...esperas, 0.0001);
+  const minE = 0;
+  const media = esperas.reduce((a, b) => a + b, 0) / n;
+
+  // Número de barras: regla de Sturges, acotada entre 5 y 25
+  const nBins = Math.min(25, Math.max(5, Math.ceil(Math.log2(n) + 1)));
+  const anchoBin = (maxE - minE) / nBins || 1;
+
+  const bins = new Array(nBins).fill(0);
+  for (const w of esperas) {
+    let idx = Math.floor((w - minE) / anchoBin);
+    if (idx >= nBins) idx = nBins - 1;   // el máximo cae en el último bin
+    bins[idx]++;
+  }
+  const maxFrec = Math.max(...bins, 1);
+
+  // Escalas
+  const xScale = v => pad.left + ((v - minE) / (maxE - minE || 1)) * plotW;
+  const yScale = f => pad.top + plotH - (f / maxFrec) * plotH;
+
+  // Fondo del área
+  ctx.fillStyle = C_FONDO;
+  ctx.fillRect(pad.left, pad.top, plotW, plotH);
+
+  // Rejilla horizontal + eje Y
+  ctx.strokeStyle = C_REJILLA;
+  ctx.lineWidth = 1;
+  ctx.font = "11px Arial";
+  ctx.fillStyle = C_TXT;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  const yTicks = 4;
+  for (let i = 0; i <= yTicks; i++) {
+    const f = (maxFrec / yTicks) * i;
+    const y = yScale(f);
+    ctx.beginPath();
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(pad.left + plotW, y);
+    ctx.stroke();
+    ctx.fillText(Math.round(f), pad.left - 8, y);
+  }
+
+  // Barras
+  const idxMedia = Math.min(nBins - 1, Math.floor((media - minE) / anchoBin));
+  for (let i = 0; i < nBins; i++) {
+    const x0 = pad.left + (i / nBins) * plotW;
+    const x1 = pad.left + ((i + 1) / nBins) * plotW;
+    const y  = yScale(bins[i]);
+    const h  = pad.top + plotH - y;
+    ctx.fillStyle = (i === idxMedia) ? C_BARRA_H : C_BARRA;
+    ctx.fillRect(x0 + 1, y, (x1 - x0) - 2, h);
+  }
+
+  // Etiquetas eje X (solo algunas, para no saturar)
+  ctx.fillStyle = C_TXT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  const pasoEtiqueta = Math.max(1, Math.floor(nBins / 6));
+  for (let i = 0; i <= nBins; i += pasoEtiqueta) {
+    const v = minE + i * anchoBin;
+    const x = pad.left + (i / nBins) * plotW;
+    ctx.fillText(v.toFixed(1), x, pad.top + plotH + 8);
+  }
+  // Asegura etiqueta del extremo derecho
+  ctx.fillText(maxE.toFixed(1), pad.left + plotW, pad.top + plotH + 8);
+
+  // Línea vertical de la media
+  const xm = xScale(media);
+  ctx.beginPath();
+  ctx.setLineDash([5, 4]);
+  ctx.strokeStyle = C_MEDIA;
+  ctx.lineWidth = 2;
+  ctx.moveTo(xm, pad.top);
+  ctx.lineTo(xm, pad.top + plotH);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Etiqueta de la media arriba de la línea
+  ctx.fillStyle = C_MEDIA;
+  ctx.font = "bold 11px Arial";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "bottom";
+  const etiqueta = "Wq prom. = " + media.toFixed(2) + " min";
+  const tw = ctx.measureText(etiqueta).width;
+  const lx = Math.min(xm + 6, pad.left + plotW - tw - 4);
+  ctx.fillText(etiqueta, lx, pad.top + 14);
+
+  // Marco
+  ctx.strokeStyle = C_EJE;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(pad.left, pad.top, plotW, plotH);
+
+  // Eje Y rotado
+  ctx.save();
+  ctx.translate(14, pad.top + plotH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillStyle = C_TXT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "11px Arial";
+  ctx.fillText("N.º de clientes", 0, 0);
+  ctx.restore();
+
+  // Eje X rotado (debajo)
+  ctx.save();
+  ctx.translate(pad.left + plotW / 2, H - 10);
+  ctx.fillStyle = C_TXT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "11px Arial";
+  ctx.fillText("Tiempo de espera (min)", 0, 0);
+  ctx.restore();
+}
+elegir(0);
+</script>
+</body>
+</html>
